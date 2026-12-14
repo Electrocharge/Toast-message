@@ -24,6 +24,10 @@ A LeviLauncher native mod for Minecraft Bedrock on Android that shows a brief
 5. A worker thread attaches, calls `Looper.prepare()`, builds
    `Toast.makeText(activity, "Hello World", LENGTH_SHORT)` and shows it, then runs
    `Looper.loop()` so the Toast's handler is serviced.
+6. `enable()` also registers a **Testing** module through `pl::modmenu` (the same
+   API BedrockTools uses). Enabling the module, or pressing its *Show test toast*
+   button, fires the same toast on demand so the startup toast is not the only
+   signal.
 
 Failure is contained: if the preloader hook symbol, the target symbol, or a
 `Context` instance is unavailable, the mod logs and does nothing rather than
@@ -31,11 +35,23 @@ crashing the game.
 
 ## Build
 
-Requires only the Android NDK (no SDK headers, no fmt):
+Requires the Android NDK. Without preloader headers the mod builds without the
+Testing module:
 
 ```sh
 NDK=/path/to/android-ndk ./build.sh
 ```
+
+For the Testing module, point `MODMENU_INCLUDE` at a preloader-android checkout's
+`include/` (CI pins `cc08b40a31471d3e2dedb267f5f17b28da2b0604`):
+
+```sh
+NDK=/path/to/android-ndk \
+MODMENU_INCLUDE=/path/to/preloader-android/include ./build.sh
+```
+
+That build links `libc++_shared` to match the preloader, since `std::string` and
+`std::function` cross the DSO boundary.
 
 or with CMake and the NDK toolchain file:
 
@@ -54,7 +70,7 @@ publishes those files as release assets.
 
 ## Install
 
-A prebuilt package is committed at `dist/toast_message-1.0.0-arm64-v8a.levipack`
+A prebuilt package is committed under `dist/` (`toast_message-1.1.0-arm64-v8a.levipack`)
 (arm64-v8a, NDK r27c). Import it into LeviLauncher (Mods → Add mod), or place the
 `toastmessage/` folder from the archive into the launcher's native mod directory.
 `dist/libToastMessage.so` is the same library if you prefer to assemble the folder
@@ -71,5 +87,10 @@ by hand. Logcat tag: `ToastMessage`.
 - `ToastModContext` mirrors preloader 0.2.2: `ModContext` begins with the `JavaVM*`.
   Rebuild against newer headers if that layout ever changes.
 - Not yet exercised on a device; the log tag reports each failure stage. The build is
-  statically verified only: exports, weak import, 16 KB page alignment, dependency
+  statically verified only: exports, weak imports, 16 KB page alignment, dependency
   list and detour frame balance.
+- The Testing module passes a `pl::modmenu::ModuleInfo` built from pinned preloader
+  headers. If the launcher's bundled preloader changes that struct, opening the menu
+  can misbehave; the mod still loads because both preloader symbols are weak.
+- Menu builds need `libc++_shared.so` in the game process, which the preloader
+  provides; a plain build without the Testing module keeps libc++ static.

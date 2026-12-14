@@ -14,7 +14,22 @@
 #include <link.h>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
+
+// Optional Mod Menu integration. The preloader headers are not vendored, so a
+// plain NDK build compiles the mod without the Testing module; CI and release
+// builds point MODMENU_INCLUDE at the pinned preloader checkout.
+#ifndef TOAST_HAS_MODMENU
+#define TOAST_HAS_MODMENU 0
+#endif
+#if TOAST_HAS_MODMENU
+#include <pl/ModMenu.hpp>
+namespace pl::modmenu {
+// Weak so a preloader without the bridge leaves the mod loadable.
+bool registerModule(const ModuleInfo &info) __attribute__((weak));
+}
+#endif
 
 // ABI mirror of preloader 0.2.2 (pl/Mod.hpp). ModContext begins with the
 // JavaVM* passed by the loader, and ModRegistration is a five-pointer table.
@@ -68,6 +83,7 @@ Target g_targets[] = {
 std::mutex g_mutex;
 jobject g_context = nullptr;      // global ref to the Activity
 std::atomic<bool> g_captured{false};
+JavaVM *g_vm = nullptr;
 
 void logf(int prio, const char *msg) { __android_log_write(prio, kTag, msg); }
 
@@ -123,28 +139,8 @@ void *find_game_handle() {
 
 // Dedicated thread with its own Looper: Toast refuses to run on a thread that
 // never called Looper.prepare(), and doing it here keeps the hook body tiny.
-void toast_worker(JavaVM *vm) {
-    JNIEnv *env = nullptr;
-    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) {
-        logf(ANDROID_LOG_ERROR, "AttachCurrentThread failed");
-        return;
-    }
-
-    for (int i = 0; i < 1800 && !g_captured.load(std::memory_order_acquire); ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-    if (!g_captured.load(std::memory_order_acquire)) {
-        logf(ANDROID_LOG_WARN, "no activity captured; no toast");
-        return;
-    }
-
-    jobject context = nullptr;
-    {
-        std::lock_guard lock(g_mutex);
-        context = g_context;
-    }
-    if (!context) { logf(ANDROID_LOG_WARN, "null context"); return; }
-
+// The looper then has to keep running so the Toast's handler is serviced.
+void show_toast_and_service(JNIEnv *env, jobject context) {
     jclass looper = env->FindClass("android/os/Looper");
     jclass toast = env->FindClass("android/widget/Toast");
     if (!looper || !toast) {
@@ -176,13 +172,115 @@ void toast_worker(JavaVM *vm) {
     if (text) env->DeleteLocalRef(text);
     env->ExceptionClear();
 
-    jobject me = env->NewLocalRef(looper);   // keep Looper class alive? not needed
-    if (me) env->DeleteLocalRef(me);
-
     jmethodID loop = env->GetStaticMethodID(looper, "loop", "()V");
     if (loop) env->CallStaticVoidMethod(looper, loop);   // block, service the looper
+}
+
+void toast_worker(JavaVM *vm) {
+    JNIEnv *env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) {
+        logf(ANDROID_LOG_ERROR, "AttachCurrentThread failed");
+        return;
+    }
+
+    for (int i = 0; i < 1800 && !g_captured.load(std::memory_order_acquire); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    if (!g_captured.load(std::memory_order_acquire)) {
+        logf(ANDROID_LOG_WARN, "no activity captured; no toast");
+        return;
+    }
+
+    jobject context = nullptr;
+    {
+        std::lock_guard lock(g_mutex);
+        context = g_context;
+    }
+    if (!context) { logf(ANDROID_LOG_WARN, "null context"); return; }
+
+    show_toast_and_service(env, context);
     vm->DetachCurrentThread();
 }
+
+// Toast needs a Looper on the calling thread, so each test request gets its own
+// short-lived-in-practice thread. Capped: the looper blocks forever afterwards.
+void test_toast_worker(JavaVM *vm) {
+    static std::atomic<int> active{0};
+    if (active.fetch_add(1, std::memory_order_acq_rel) >= 4) {
+        active.fetch_sub(1, std::memory_order_acq_rel);
+        logf(ANDROID_LOG_WARN, "test toast ignored: too many loops active");
+        return;
+    }
+    JNIEnv *env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) {
+        active.fetch_sub(1, std::memory_order_acq_rel);
+        logf(ANDROID_LOG_ERROR, "test toast: attach failed");
+        return;
+    }
+    if (!g_captured.load(std::memory_order_acquire)) {
+        active.fetch_sub(1, std::memory_order_acq_rel);
+        logf(ANDROID_LOG_WARN, "test toast: no activity captured");
+        vm->DetachCurrentThread();
+        return;
+    }
+    jobject context = nullptr;
+    {
+        std::lock_guard lock(g_mutex);
+        context = g_context;
+    }
+    if (!context) {
+        active.fetch_sub(1, std::memory_order_acq_rel);
+        logf(ANDROID_LOG_WARN, "test toast: null context");
+        vm->DetachCurrentThread();
+        return;
+    }
+    logf(ANDROID_LOG_INFO, "test toast requested");
+    show_toast_and_service(env, context);
+}
+
+#if TOAST_HAS_MODMENU
+void spawn_test_toast() {
+    if (!g_vm) { logf(ANDROID_LOG_WARN, "test toast: no JavaVM"); return; }
+    std::thread(test_toast_worker, g_vm).detach();
+}
+
+// Registers a "Testing" module in the in-game Mod Menu: enabling the module or
+// pressing its button fires the same toast the startup hook would.
+void register_testing_module() {
+    if (reinterpret_cast<void *>(&pl::modmenu::registerModule) == nullptr) {
+        logf(ANDROID_LOG_WARN, "mod menu bridge unavailable");
+        return;
+    }
+    pl::modmenu::ModuleInfo info;
+    info.moduleId = "toastmessage.testing";
+    info.displayName = "Testing";
+    info.description = "Trigger a Hello World toast";
+    info.modId = "toastmessage";
+    info.defaultEnabled = false;
+    info.hideInHudEditor = true;
+
+    pl::modmenu::ConfigEntry button;
+    button.key = "show_toast";
+    button.displayName = "Show test toast";
+    button.type = pl::modmenu::ConfigType::Button;
+    info.configs.push_back(button);
+
+    info.onToggle = [](std::string_view, bool enabled) {
+        if (enabled) spawn_test_toast();
+    };
+    info.onConfigChanged = [](std::string_view, std::string_view key, std::string_view value) {
+        if (key == "show_toast" && value != "0" && value != "false") spawn_test_toast();
+    };
+
+    bool ok = pl::modmenu::registerModule(info);
+    logf(ok ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR,
+         ok ? "testing module registered" : "testing module registration failed");
+}
+#else
+void register_testing_module() {
+    logf(ANDROID_LOG_INFO, "built without mod menu; testing module skipped");
+}
+#endif
 
 // The mod can load before the game library is mapped, so installation retries
 // instead of giving up on the first miss.
@@ -221,11 +319,16 @@ class ToastMessageMod {
 public:
     bool load(ToastModContext &context) {
         mJavaVm = static_cast<JavaVM *>(context.javaVm);
+        g_vm = mJavaVm;
         std::thread(install_worker).detach();
         std::thread(toast_worker, mJavaVm).detach();
         return true;
     }
-    bool enable() { return true; }
+    bool enable() {
+        static std::atomic<bool> registered{false};
+        if (!registered.exchange(true, std::memory_order_acq_rel)) register_testing_module();
+        return true;
+    }
     bool disable() { return true; }
     bool unload() { return true; }
 
@@ -245,7 +348,9 @@ namespace {
 bool load_entry(void *instance, ToastModContext &context) {
     return static_cast<toast_message::ToastMessageMod *>(instance)->load(context);
 }
-bool enable_entry(void *, ToastModContext &) { return true; }
+bool enable_entry(void *instance, ToastModContext &) {
+    return static_cast<toast_message::ToastMessageMod *>(instance)->enable();
+}
 bool disable_entry(void *, ToastModContext &) { return true; }
 bool unload_entry(void *, ToastModContext &) { return true; }
 

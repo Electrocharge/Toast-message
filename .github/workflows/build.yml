@@ -20,6 +20,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fetch pinned preloader headers
+        run: |
+          set -euo pipefail
+          SHA=cc08b40a31471d3e2dedb267f5f17b28da2b0604
+          git clone -q --filter=blob:none --no-checkout https://github.com/LiteLDev/preloader-android.git .preloader
+          git -C .preloader fetch -q --depth 1 origin "$SHA"
+          git -C .preloader checkout -q "$SHA"
+          echo "MODMENU_INCLUDE=$PWD/.preloader/include" >> "$GITHUB_ENV"
+          test -f .preloader/include/pl/ModMenu.hpp
+
       - name: Install pinned NDK
         run: |
           set -euo pipefail
@@ -58,6 +68,8 @@ jobs:
           grep -E 'PLGetModRegistration|pl6memory4hook' nm.txt
           grep -q 'T PLGetModRegistration' nm.txt
           grep -q 'w _ZN2pl6memory4hookEPvS1_PS1_NS0_12HookPriorityE' nm.txt
+          grep -q 'w _ZN2pl7modmenu14registerModuleERKNS0_10ModuleInfoE' nm.txt
+          "$BIN/llvm-readelf" -d libToastMessage.so | grep -q 'libc++_shared.so'
           unzip -l "dist/toast_message-${VERSION}-arm64-v8a.levipack"
           sha256sum dist/*
 
