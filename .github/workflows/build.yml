@@ -20,16 +20,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Locate or install NDK
+      - name: Install pinned NDK
         run: |
+          set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          NDK_DIR="$(ls -d "$SDK"/ndk/*/ 2>/dev/null | sort -V | tail -1 || true)"
-          if [ -z "$NDK_DIR" ] || [ ! -x "${NDK_DIR}toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]; then
-            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" > /dev/null
-            NDK_DIR="$SDK/ndk/27.2.12479018/"
+          WANT=27.2.12479018
+          NDK_DIR="$SDK/ndk/$WANT"
+          if [ ! -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$WANT" > /dev/null
           fi
-          echo "NDK=${NDK_DIR%/}" >> "$GITHUB_ENV"
-          cat "${NDK_DIR}source.properties" | grep Pkg.Revision
+          test -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++"
+          echo "NDK=$NDK_DIR" >> "$GITHUB_ENV"
+          grep Pkg.Revision "$NDK_DIR/source.properties"
 
       - name: Build
         run: bash ./build.sh
@@ -50,8 +52,10 @@ jobs:
           set -euo pipefail
           BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           "$BIN/llvm-readelf" -d libToastMessage.so | grep -E 'NEEDED|SONAME'
-          "$BIN/llvm-nm" -D libToastMessage.so | grep -q ' T PLGetModRegistration'
-          "$BIN/llvm-nm" -D libToastMessage.so | grep -q ' w _ZN2pl6memory4hookEPvS1_PS1_NS0_12HookPriorityE'
+          "$BIN/llvm-nm" -D libToastMessage.so > nm.txt
+          grep -E 'PLGetModRegistration|pl6memory4hook' nm.txt
+          grep -q 'T PLGetModRegistration' nm.txt
+          grep -q 'w _ZN2pl6memory4hookEPvS1_PS1_NS0_12HookPriorityE' nm.txt
           unzip -l "dist/toast_message-${VERSION}-arm64-v8a.levipack"
           sha256sum dist/*
 
