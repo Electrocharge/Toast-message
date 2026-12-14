@@ -9,7 +9,7 @@ add_library(ToastMessage SHARED src/main.cpp src/detour.S)
 target_compile_options(ToastMessage PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
 target_link_options(ToastMessage PRIVATE
     -static-libstdc++
-     -Wl,-soname,libToastMessage.so"
+    -Wl,-soname,libToastMessage.so
     -Wl,-z,max-page-size=16384)
 find_library(log-lib log REQUIRED)
 target_link_libraries(ToastMessage PRIVATE ${log-lib})

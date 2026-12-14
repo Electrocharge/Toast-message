@@ -1,5 +1,7 @@
 # ToastMessage
 
+[![build](https://github.com/Electrocharge/Toast-message/actions/workflows/build.yml/badge.svg)](https://github.com/Electrocharge/Toast-message/actions/workflows/build.yml)
+
 A LeviLauncher native mod for Minecraft Bedrock on Android that shows a brief
 **Hello World** toast once the game comes up.
 
@@ -42,6 +44,13 @@ cmake -B build -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
       -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24
 cmake --build build
 ```
+
+## CI
+
+`.github/workflows/build.yml` builds on every push to `main`, every pull request and
+on demand, then runs the export/dependency checks and uploads
+`toast-message-arm64-v8a` (the `.levipack` and `.so`). Pushing a `v*` tag also
+publishes those files as release assets.
 
 ## Install
 
