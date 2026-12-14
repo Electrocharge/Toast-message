@@ -1,0 +1,66 @@
+# ToastMessage
+
+A LeviLauncher native mod for Minecraft Bedrock on Android that shows a brief
+**Hello World** toast once the game comes up.
+
+## How it works
+
+1. `PLGetModRegistration` hands the preloader a lifecycle table (load/enable/
+   disable/unload), built without linking the SDK so the `.so` has no hard
+   dependency on preloader internals.
+2. `load()` starts an installer thread that detours two exported JNI entry points in
+   `libminecraftpe.so` — `nativeResize` and `nativeWaitCrashManagementSetupComplete` —
+   retrying for up to 60 s, since the mod can load before the game library is mapped.
+   Two targets mean capture still happens if one is absent or unreached.
+3. `src/detour.S` is a signature-agnostic AArch64 shim: it saves `x0-x8`, `q0-q7`
+   and `LR`, calls the capture hook with `x0/x1` untouched (`JNIEnv*`, `jobject`),
+   restores the frame and branches to the hook trampoline. Because no prototype is
+   assumed, a wrong guess about the JNI method's C signature cannot corrupt arguments.
+4. The capture hook checks the `jobject` with `IsInstanceOf(..., android/content/Context)`
+   and keeps a global ref. That object is the Activity. The first callback to carry a
+   `Context` wins; later calls are cheap no-ops.
+5. A worker thread attaches, calls `Looper.prepare()`, builds
+   `Toast.makeText(activity, "Hello World", LENGTH_SHORT)` and shows it, then runs
+   `Looper.loop()` so the Toast's handler is serviced.
+
+Failure is contained: if the preloader hook symbol, the target symbol, or a
+`Context` instance is unavailable, the mod logs and does nothing rather than
+crashing the game.
+
+## Build
+
+Requires only the Android NDK (no SDK headers, no fmt):
+
+```sh
+NDK=/path/to/android-ndk ./build.sh
+```
+
+or with CMake and the NDK toolchain file:
+
+```sh
+cmake -B build -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+      -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24
+cmake --build build
+```
+
+## Install
+
+A prebuilt package is committed at `dist/toast_message-1.0.0-arm64-v8a.levipack`
+(arm64-v8a, NDK r27c). Import it into LeviLauncher (Mods → Add mod), or place the
+`toastmessage/` folder from the archive into the launcher's native mod directory.
+`dist/libToastMessage.so` is the same library if you prefer to assemble the folder
+by hand. Logcat tag: `ToastMessage`.
+
+## Notes and limits
+
+- The trigger is the game surface being created/sized, so the toast appears as the
+  game comes up rather than on world load.
+- Trigger and hook depend on `pl::memory::hook` being exported by the preloader and
+  on at least one of the JNI symbol names above existing in the target build. The
+  hook symbol is a weak import, so a preloader without it leaves the mod inert
+  rather than stopping it from loading.
+- `ToastModContext` mirrors preloader 0.2.2: `ModContext` begins with the `JavaVM*`.
+  Rebuild against newer headers if that layout ever changes.
+- Not yet exercised on a device; the log tag reports each failure stage. The build is
+  statically verified only: exports, weak import, 16 KB page alignment, dependency
+  list and detour frame balance.

@@ -1,0 +1,8 @@
+{
+  "type": "preload-native",
+  "name": "Toast Message",
+  "author": "Electrocharge",
+  "version": "1.0.0",
+  "entry": "libToastMessage.so",
+  "minecraft_versions": ["*"]
+}
