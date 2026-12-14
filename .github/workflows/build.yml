@@ -27,7 +27,9 @@ jobs:
           WANT=27.2.12479018
           NDK_DIR="$SDK/ndk/$WANT"
           if [ ! -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]; then
-            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$WANT" > /dev/null
+            # sdkmanager stops reading stdin once it has the licences it needs;
+            # that SIGPIPE on `yes` must not fail the step under pipefail.
+            { yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$WANT" > /dev/null 2>&1; } || true
           fi
           test -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++"
           echo "NDK=$NDK_DIR" >> "$GITHUB_ENV"
